@@ -54,6 +54,28 @@ class MainActivity : ComponentActivity() {
    } catch(e:Exception){runOnUiThread{updateStatus="Retry updates"}}
   }
  }
+ private val channelFx=mutableStateMapOf<File,Fx>()
+ private var masterFx by mutableStateOf(Fx())
+ private var ceiling by mutableFloatStateOf(-1f)
+ private var rendering by mutableStateOf(false)
+ private val mixExport=registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")){uri->
+  if(uri!=null){val file=File(cacheDir,"master-preview.wav");try{contentResolver.openOutputStream(uri)?.use{out->file.inputStream().use{it.copyTo(out)}};status="Master exported"}catch(e:Exception){status="Export failed"}}
+ }
+ private fun renderMaster(preview:Boolean){
+  if(recording||rendering)return
+  val sources=takes.filter{muted[it]!=true&&(solo==null||solo==it)}.map{MixSource(it,gains[it]?:.7f,pans[it]?:0f,channelFx[it]?:Fx())}
+  if(sources.isEmpty()){status="No audible channels";return}
+  stopPlayback();rendering=true;status="Rendering master"
+  val fx=masterFx;val gain=master;val cap=ceiling
+  thread{
+   val out=File(cacheDir,"master-preview.wav")
+   try{MixDsp.render(sources,fx,gain,cap,out);runOnUiThread{
+    rendering=false;status="Master ready"
+    if(preview){try{val p=MediaPlayer();players[out]=p;p.setDataSource(out.absolutePath);p.prepare();p.setOnCompletionListener{stopPlayback();status="Master ready"};p.start();playing=true;status="Master preview"}catch(e:Exception){stopPlayback();status="Preview failed"}}
+    else mixExport.launch("SoundGoblin-master.wav")
+   }}catch(e:Exception){runOnUiThread{rendering=false;status="Render failed"}}
+  }
+ }
  private val takes = mutableStateListOf<File>()
  private var recording by mutableStateOf(false)
  private var level by mutableFloatStateOf(0f)
@@ -203,15 +225,15 @@ class MainActivity : ComponentActivity() {
       Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(6.dp)){
        Column(Modifier.width(112.dp).fillMaxHeight().background(Color(0xFF1D1B30),RoundedCornerShape(8.dp)).padding(6.dp)){
         Text("SESSION 001",color=Color(0xFFB8B4D1),style=MaterialTheme.typography.labelSmall)
-        listOf("Tracks","Mixer","Input").forEach { name ->
+        listOf("Tracks","Mixer","FX","Input").forEach { name ->
          TextButton(onClick={tab=name},modifier=Modifier.fillMaxWidth().background(if(tab==name)Color(0xFF48366D) else Color.Transparent,RoundedCornerShape(5.dp))){Text(name,color=Color.White)}
         }
         Text("FX / MIDI",color=Color(0xFF77738C),style=MaterialTheme.typography.labelSmall)
         Text("Coming later",color=Color(0xFF77738C),style=MaterialTheme.typography.labelSmall)
        }
        Column(Modifier.weight(1f)){
-        Box(Modifier.weight(1f)){if(tab=="Input")Inspector() else if(tab=="Mixer")Mixer() else Timeline()}
-        if(tab!="Mixer") Row(Modifier.height(240.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        Box(Modifier.weight(1f)){if(tab=="FX")FxRack() else if(tab=="Input")Inspector() else if(tab=="Mixer")Mixer() else Timeline()}
+        if(tab!="Mixer"&&tab!="FX") Row(Modifier.height(240.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
          Box(Modifier.weight(3f)){Mixer()}
          Box(Modifier.weight(1f)){Inspector()}
         }
@@ -219,11 +241,11 @@ class MainActivity : ComponentActivity() {
       }
      }else{
       Box(Modifier.weight(1f)){
-       when(tab){"Mixer"->Mixer();"Input"->Inspector();else->Timeline()}
+       when(tab){"FX"->FxRack();"Mixer"->Mixer();"Input"->Inspector();else->Timeline()}
       }
       Row(Modifier.fillMaxWidth().height(52.dp).background(Color(0xFF1D1B30),RoundedCornerShape(8.dp)),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
-       listOf("Tracks","Mixer","Input").forEachIndexed { i,name ->
-        Column(Modifier.weight(1f).fillMaxHeight().clickable{tab=name},horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){val c=if(tab==name)Color(0xFFBD8AFF) else Color(0xFF9B98B2);Text(listOf("▤","≡","◉")[i],color=c);Text(name,color=c,style=MaterialTheme.typography.labelSmall)}
+       listOf("Tracks","Mixer","FX","Input").forEachIndexed { i,name ->
+        Column(Modifier.weight(1f).fillMaxHeight().clickable{tab=name},horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){val c=if(tab==name)Color(0xFFBD8AFF) else Color(0xFF9B98B2);Text(listOf("▤","≡","FX","◉")[i],color=c);Text(name,color=c,style=MaterialTheme.typography.labelSmall)}
        }
       }
      }
@@ -344,6 +366,44 @@ class MainActivity : ComponentActivity() {
      Box(Modifier.weight(1f).height(30.dp).background(if(active)tint.copy(alpha=.35f) else Color(0xFF10101C),shape).border(1.dp,if(active)tint else Color(0xFF39354E),shape).clickable(onClick=action),contentAlignment=Alignment.Center){Text(label,color=if(active)tint else Color(0xFFB8B4D1))}
     }
    }
+  }
+ }
+ @Composable private fun FxRack(){
+  var bus by remember{mutableStateOf(true)}
+  val file=selected?.takeIf{it in takes}?:takes.firstOrNull()
+  val fx=if(bus)masterFx else channelFx[file]?:Fx()
+  fun set(v:Fx){if(bus)masterFx=v else if(file!=null)channelFx[file]=v}
+  LazyColumn(Modifier.fillMaxSize().background(Color(0xFF171329)).padding(8.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+   item{
+    Text("GOBLIN FX / MASTERING",color=Color(0xFFBD8AFF))
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+     FilterChip(bus,{bus=true},{Text("MASTER")})
+     FilterChip(!bus,{bus=false},{Text("CHANNEL")},enabled=takes.isNotEmpty())
+    }
+    if(!bus)androidx.compose.foundation.lazy.LazyRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){items(takes){f->FilterChip(file==f,{selected=f},{Text("CH "+(takes.indexOf(f)+1))})}}
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){FilterChip(fx.bypass,{set(fx.copy(bypass=!fx.bypass))},{Text("BYPASS")});TextButton(onClick={set(Fx());if(bus)ceiling=-1f}){Text("RESET")}}
+   }
+   item{FxSlider("INPUT TRIM",fx.trim,-18f..12f){set(fx.copy(trim=it))}}
+   item{FxSlider("LOW EQ",fx.low,-12f..12f){set(fx.copy(low=it))}}
+   item{FxSlider("MID EQ",fx.mid,-12f..12f){set(fx.copy(mid=it))}}
+   item{FxSlider("HIGH EQ",fx.high,-12f..12f){set(fx.copy(high=it))}}
+   item{FxSlider("COMP THRESHOLD",fx.threshold,-60f..0f){set(fx.copy(threshold=it))}}
+   item{FxSlider("COMP RATIO",fx.ratio,1f..10f," :1"){set(fx.copy(ratio=it))}}
+   item{FxSlider("GATE",fx.gate,-80f..-20f){set(fx.copy(gate=it))}}
+   if(bus)item{FxSlider("LIMITER CEILING",ceiling,-12f..0f){ceiling=it}}
+   item{
+    Text("FX applied on rendered preview and stereo export.",color=Color(0xFFB8B4D1))
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+     Button(onClick={renderMaster(true)},enabled=!rendering&&!recording&&takes.isNotEmpty()){Text("Preview FX")}
+     OutlinedButton(onClick={renderMaster(false)},enabled=!rendering&&!recording&&takes.isNotEmpty()){Text("Export master")}
+    }
+   }
+  }
+ }
+ @Composable private fun FxSlider(name:String,value:Float,range:ClosedFloatingPointRange<Float>,unit:String=" dB",change:(Float)->Unit){
+  Column(Modifier.fillMaxWidth().background(Color(0xFF222039),RoundedCornerShape(6.dp)).padding(horizontal=8.dp)){
+   Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(name,color=Color(0xFFBD8AFF),style=MaterialTheme.typography.labelMedium);Text("%.1f".format(value)+unit,color=Color(0xFF58E4DF))}
+   Slider(value,change,valueRange=range)
   }
  }
  @Composable private fun Inspector(){
