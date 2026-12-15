@@ -1,5 +1,7 @@
 name: Android alpha
 on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,3 +19,16 @@ jobs:
         with:
           name: SoundGoblin-alpha
           path: app/build/outputs/apk/debug/*.apk
+      - name: Publish alpha release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v0.1.${GITHUB_RUN_NUMBER}"
+          cp app/build/outputs/apk/debug/app-debug.apk SoundGoblin.apk
+          zip SoundGoblin.zip SoundGoblin.apk
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" SoundGoblin.apk SoundGoblin.zip --clobber
+          else
+            gh release create "$tag" SoundGoblin.apk SoundGoblin.zip --target "$GITHUB_SHA" --title "SoundGoblin $tag" --generate-notes --latest
+          fi
