@@ -8,6 +8,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -148,8 +157,8 @@ class MainActivity : ComponentActivity() {
  override fun onStop(){capture=false;stopPlayback();super.onStop()}
  @Composable private fun Studio(){
   var tab by remember { mutableStateOf("Tracks") }
-  Surface(Modifier.fillMaxSize(),color=Color(0xFF100D1C)) {
-   BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal=8.dp,vertical=4.dp)) {
+  Surface(Modifier.fillMaxSize(),color=Color(0xFF090615)) {
+   BoxWithConstraints(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF24113E),Color(0xFF090615),Color(0xFF10253A)))).systemBarsPadding().padding(horizontal=12.dp,vertical=6.dp)) {
     val wide=maxWidth>=700.dp
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
@@ -161,24 +170,34 @@ class MainActivity : ComponentActivity() {
         drawLine(Color(0xFF090815),Offset(w*.71f,h*.47f),Offset(w*.56f,h*.55f),strokeWidth=4f)
         drawArc(Color(0xFF58E4DF),180f,180f,false,topLeft=Offset(w*.13f,h*.02f),size=androidx.compose.ui.geometry.Size(w*.74f,h*.72f),style=androidx.compose.ui.graphics.drawscope.Stroke(2.5f))
        }
-       Column {Text("SoundGoblin",style=MaterialTheme.typography.titleLarge,color=Color(0xFFBD8AFF));Text("NIGHT SHIFT / STUDIO",style=MaterialTheme.typography.labelSmall,color=Color(0xFF58E4DF))}
+       Column {Text("SOUND / GOBLIN",style=MaterialTheme.typography.titleLarge,color=Color(0xFFF7D9FF));Text("NIGHT SHIFT / STUDIO",style=MaterialTheme.typography.labelSmall,color=Color(0xFF58E4DF))}
       }
       Column {Text(status,color=Color(0xFF58E4DF),style=MaterialTheme.typography.labelMedium);TextButton(onClick={val url=updateUrl;if(url!=null)startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(url))) else checkUpdates()},contentPadding=PaddingValues(0.dp)){Text(updateStatus,style=MaterialTheme.typography.labelSmall)}}
      }
-     Surface(color=Color(0xFF171329),shape=MaterialTheme.shapes.small){
-      Row(Modifier.fillMaxWidth().padding(6.dp),horizontalArrangement=Arrangement.SpaceEvenly){
-       TextButton(onClick={startRecording()},enabled=!recording){Text("● REC",color=if(recording)Color.Red else Color(0xFFFF749A))}
-       TextButton(onClick={capture=false;stopPlayback();if(!recording)status="Stopped"}){Text("■")}
-       TextButton(onClick={if(playing||paused)togglePause() else play()},enabled=takes.isNotEmpty()&&!recording){Text(if(playing)"Ⅱ" else "▶",color=Color(0xFF58E4DF))}
-       FilterChip(selected=overdub,onClick={overdub=!overdub},enabled=!recording,label={Text("DUB")})
+     var elapsed by remember { mutableStateOf(0L) }
+     LaunchedEffect(recording,playing,paused){
+      if(recording)elapsed=0
+      while(recording||playing){
+       if(recording)elapsed+=50 else elapsed=players.values.firstOrNull()?.let{runCatching{it.currentPosition.toLong()}.getOrDefault(0L)}?:0L
+       kotlinx.coroutines.delay(50)
       }
+     }
+     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Brush.horizontalGradient(listOf(Color(0xFF32174C),Color(0xFF12182E)))).border(1.dp,Color(0xFF7543A3),RoundedCornerShape(16.dp)).padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+      Column(Modifier.weight(1f)){
+       Text("%02d:%02d.%03d".format(elapsed/60000,elapsed/1000%60,elapsed%1000),color=Color(0xFF65F4FF),style=MaterialTheme.typography.titleLarge)
+       Text(if(recording)"● LIVE CAPTURE" else "STUDIO TRANSPORT",color=Color(0xFFFF63BC),style=MaterialTheme.typography.labelSmall)
+      }
+      NeonKey("■",Color(0xFFB084FF),true){capture=false;stopPlayback();if(!recording)status="Stopped"}
+      NeonKey(if(playing)"Ⅱ" else "▶",Color(0xFF65F4FF),takes.isNotEmpty()&&!recording){if(playing||paused)togglePause()else play()}
+      NeonKey("●",Color(0xFFFF428F),!recording){startRecording()}
+      FilterChip(selected=overdub,onClick={overdub=!overdub},enabled=!recording,label={Text("DUB")})
      }
      if(wide){
       Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(8.dp)){
        Column(Modifier.weight(3f)){Timeline()}
        Column(Modifier.weight(1f)){Inspector()}
       }
-      Box(Modifier.height(220.dp)){Mixer()}
+      Box(Modifier.height(250.dp)){Mixer()}
      }else{
       Box(Modifier.weight(1f)){
        when(tab){"Mixer"->Mixer();"Input"->Inspector();else->Timeline()}
@@ -193,8 +212,13 @@ class MainActivity : ComponentActivity() {
    }
   }
  }
+ @Composable private fun NeonKey(label:String,tint:Color,enabled:Boolean,action:()->Unit){
+  Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Brush.verticalGradient(listOf(tint.copy(alpha=.25f),Color(0xFF100B20)))).border(1.dp,tint.copy(alpha=if(enabled).9f else .25f),RoundedCornerShape(12.dp)).clickable(enabled=enabled,onClick=action),contentAlignment=Alignment.Center){
+   Text(label,color=tint.copy(alpha=if(enabled)1f else .35f),style=MaterialTheme.typography.titleLarge)
+  }
+ }
  @Composable private fun Timeline(){
-  val colors=listOf(Color(0xFFBD8AFF),Color(0xFF72A6FF),Color(0xFF58E4B0),Color(0xFFFF749A))
+  val colors=listOf(Color(0xFFFF58C8),Color(0xFF54F4FF),Color(0xFFB9F96A),Color(0xFFB084FF))
   val duration=(takes.maxOfOrNull{(it.length()-44).coerceAtLeast(0)/96000f}?:1f).coerceAtLeast(1f)
   Column {
    Row(Modifier.fillMaxWidth().background(Color(0xFF171329)).padding(8.dp)){
@@ -203,6 +227,7 @@ class MainActivity : ComponentActivity() {
      repeat(5){Text("%.1fs".format(duration*it/4),style=MaterialTheme.typography.labelSmall)}
     }
    }
+   if(takes.isEmpty()) Box(Modifier.fillMaxWidth().height(150.dp).border(1.dp,Color(0xFF7543A3),RoundedCornerShape(16.dp)),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){Text("YOUR FIRST TAKE",color=Color(0xFFFF58C8));Text("Tap record to capture a riff.",color=Color(0xFFB084FF))}}
    LazyColumn(verticalArrangement=Arrangement.spacedBy(4.dp)){
     items(takes){file ->
      val index=takes.indexOf(file)
@@ -222,9 +247,9 @@ class MainActivity : ComponentActivity() {
         val fraction=((file.length()-44).coerceAtLeast(0)/96000f/duration).coerceIn(0f,1f)
         drawRect(Color(0xFF171126))
         repeat(5){val x=size.width*it/4;drawLine(Color.White.copy(alpha=.09f),Offset(x,0f),Offset(x,size.height))}
-        drawRect(tint.copy(alpha=.19f),size=androidx.compose.ui.geometry.Size(size.width*fraction,size.height))
+        drawRect(Brush.verticalGradient(listOf(tint.copy(alpha=.32f),tint.copy(alpha=.08f),tint.copy(alpha=.24f))),size=Size(size.width*fraction,size.height))
         waveform.forEachIndexed { i,v -> val x=(i+.5f)*size.width*fraction/waveform.size;val h=v*size.height*.48f
-         drawLine(tint,Offset(x,size.height/2-h),Offset(x,size.height/2+h),strokeWidth=2f)
+         drawLine(tint.copy(alpha=.22f),Offset(x,size.height/2-h),Offset(x,size.height/2+h),strokeWidth=6f);drawLine(tint,Offset(x,size.height/2-h),Offset(x,size.height/2+h),strokeWidth=2f)
         }
        }
       }
@@ -242,7 +267,18 @@ class MainActivity : ComponentActivity() {
       Column(Modifier.width(150.dp).padding(8.dp)){
        Text("Track "+(takes.indexOf(file)+1),color=Color(0xFFBD8AFF))
        Text("GAIN "+((gains[file]?:.7f)*100).toInt()+"%",style=MaterialTheme.typography.labelSmall)
-       Slider(value=gains[file]?:.7f,onValueChange={gains[file]=it;mix()})
+       val tint=listOf(Color(0xFFFF58C8),Color(0xFF54F4FF),Color(0xFFB9F96A),Color(0xFFB084FF))[takes.indexOf(file)%4]
+       val currentGain=gains[file]?:.7f
+       Canvas(Modifier.fillMaxWidth().height(72.dp).pointerInput(file){detectDragGestures{change,_->change.consume();gains[file]=(1f-change.position.y/size.height).coerceIn(0f,1f);mix()}}){
+        val x=size.width*.5f
+        drawLine(Color(0xFF38254F),Offset(x,8f),Offset(x,size.height-8f),strokeWidth=12f)
+        drawLine(tint.copy(alpha=.25f),Offset(x,size.height*(1-currentGain)),Offset(x,size.height),strokeWidth=14f)
+        drawLine(tint,Offset(x,size.height*(1-currentGain)),Offset(x,size.height),strokeWidth=4f)
+        repeat(9){val y=size.height*it/8;drawLine(tint.copy(alpha=.35f),Offset(x+16,y),Offset(x+25,y))}
+        val y=(size.height*(1-currentGain)).coerceIn(8f,size.height-8f)
+        drawRoundRect(tint.copy(alpha=.25f),Offset(x-26,y-10),Size(52f,20f),androidx.compose.ui.geometry.CornerRadius(5f))
+        drawRoundRect(tint,Offset(x-20,y-5),Size(40f,10f),androidx.compose.ui.geometry.CornerRadius(3f))
+       }
        Text("PAN",style=MaterialTheme.typography.labelSmall)
        Slider(value=pans[file]?:0f,onValueChange={pans[file]=it;mix()},valueRange=-1f..1f)
        Row { TextButton(onClick={muted[file]=muted[file]!=true;mix()}){Text(if(muted[file]==true)"M ✓" else "M")};TextButton(onClick={solo=if(solo==file)null else file;mix()}){Text(if(solo==file)"S ✓" else "S")} }
