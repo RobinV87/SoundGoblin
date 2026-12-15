@@ -29,7 +29,47 @@ class MainActivity : ComponentActivity() {
  private var level by mutableFloatStateOf(0f)
  private var status by mutableStateOf("Ready")
  private var selected by mutableStateOf<File?>(null)
- private var player: MediaPlayer? = null
+ private val players = mutableMapOf<File,MediaPlayer>()
+ private val gains = mutableStateMapOf<File,Float>()
+ private val pans = mutableStateMapOf<File,Float>()
+ private val muted = mutableStateMapOf<File,Boolean>()
+ private var solo by mutableStateOf<File?>(null)
+ private var overdub by mutableStateOf(false)
+ private var playing by mutableStateOf(false)
+ private var paused by mutableStateOf(false)
+ private fun stopPlayback(){players.values.forEach { it.release() };players.clear();playing=false;paused=false}
+ private fun mix(){players.forEach { (file,p) ->
+  val g=if(muted[file]==true || (solo!=null && solo!=file)) 0f else gains[file]?:0.7f
+  val pan=pans[file]?:0f
+  p.setVolume(g*(1f-pan.coerceAtLeast(0f)),g*(1f+pan.coerceAtMost(0f)))
+ }}
+ private fun startMix(){
+  stopPlayback()
+  try {
+   takes.forEach { file -> val p=MediaPlayer();players[file]=p;p.setDataSource(file.absolutePath);p.prepare()
+    p.setOnCompletionListener { if(players.values.none { it.isPlaying }) {playing=false;paused=false;if(!recording)status="Ready"} }
+   }
+   mix();players.values.forEach { it.start() };playing=players.isNotEmpty()
+  } catch(e:Exception){stopPlayback();status="Playback failed"}
+ }
+ private fun togglePause(){
+  if(playing){players.values.forEach { if(it.isPlaying)it.pause() };playing=false;paused=true}
+  else if(paused){players.values.forEach { if(it.currentPosition<it.duration)it.start() };playing=true;paused=false}
+ }
+ private fun peaks(file:File):List<Float> = try {
+  RandomAccessFile(file,"r").use { input ->
+   val count=((input.length()-44)/2).coerceAtLeast(0)
+   List(160){ bin ->
+    val start=count*bin/160;val end=count*(bin+1)/160
+    var peak=0;var pos=start
+    val stride=((end-start)/256).coerceAtLeast(1)
+    while(pos<end){input.seek(44+pos*2);val lo=input.read();val hi=input.read();if(lo<0||hi<0)break
+     peak=maxOf(peak,abs(((hi shl 8) or lo).toShort().toInt()));pos+=stride}
+    peak/32768f
+   }
+  }
+ } catch(e:Exception){emptyList()}
+
  @Volatile private var capture = false
  private var worker: Thread? = null
  private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { if(it) startRecording() else status="Microphone permission denied" }
@@ -45,8 +85,9 @@ class MainActivity : ComponentActivity() {
  private fun startRecording(){
   if(recording || worker?.isAlive==true)return
   if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){permission.launch(Manifest.permission.RECORD_AUDIO);return}
-  player?.release();player=null
+  stopPlayback()
   capture=true;recording=true;status="Recording"
+  if(overdub)startMix()
   worker=thread {
    val rate=48000
    val temp=File(filesDir,"Take-${System.currentTimeMillis()}.part")
@@ -78,13 +119,11 @@ class MainActivity : ComponentActivity() {
     check(temp.renameTo(final))
     runOnUiThread { takes.add(0,final);selected=final;status="Take saved" }
    } catch(e:Exception){runOnUiThread { status="Recording failed: "+(e.message?:"unknown") }}
-   finally { try{recorder?.stop()}catch(_:Exception){};recorder?.release();capture=false;runOnUiThread { recording=false;level=0f } }
+   finally { try{recorder?.stop()}catch(_:Exception){};recorder?.release();capture=false;runOnUiThread { recording=false;level=0f;stopPlayback() } }
   }
  }
- private fun play(){val f=selected?:return; if(recording)return
-  try { player?.release();player=MediaPlayer().apply { setDataSource(f.absolutePath);prepare();setOnCompletionListener { status="Ready" };start() };status="Playing" } catch(e:Exception){status="Playback failed"}
- }
- override fun onStop(){capture=false;player?.release();player=null;super.onStop()}
+ private fun play(){if(!recording){startMix();if(playing)status="Playing"}}
+ override fun onStop(){capture=false;stopPlayback();super.onStop()}
  @Composable private fun Studio(){
   Surface(Modifier.fillMaxSize()) {
    BoxWithConstraints(Modifier.fillMaxSize().padding(16.dp)) {
@@ -94,8 +133,9 @@ class MainActivity : ComponentActivity() {
      Text("STUDIO / LOCAL SESSION     •     "+status,color=Color(0xFF58E4DF))
      Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
       Button(onClick={startRecording()},enabled=!recording){Text("● REC")}
-      OutlinedButton(onClick={capture=false;player?.release();player=null;if(!recording)status="Stopped"}){Text("■ STOP")}
-      OutlinedButton(onClick={play()},enabled=selected!=null&&!recording){Text("▶ PLAY")}
+      OutlinedButton(onClick={capture=false;stopPlayback();if(!recording)status="Stopped"}){Text("■ STOP")}
+      OutlinedButton(onClick={play()},enabled=takes.isNotEmpty()&&!recording){Text("▶ PLAY")}
+      if(playing||paused) OutlinedButton(onClick={togglePause()},enabled=!recording){Text(if(playing)"Ⅱ" else "▶")}
      }
      if(wide) Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(12.dp)){
       Column(Modifier.weight(3f)){Timeline()}
@@ -106,12 +146,28 @@ class MainActivity : ComponentActivity() {
   }
  }
  @Composable private fun Timeline(){
-  Text("TAKES",color=Color(0xFFBD8AFF))
+  Text("MULTITRACK / SESSION",color=Color(0xFFBD8AFF))
   LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){
    items(takes){file ->
     Card(onClick={selected=file},colors=CardDefaults.cardColors(containerColor=if(selected==file)Color(0xFF49316B) else Color(0xFF211A33))){
      Column(Modifier.fillMaxWidth().padding(12.dp)){
       Text(file.nameWithoutExtension)
+      var waveform by remember(file){mutableStateOf(emptyList<Float>())}
+      LaunchedEffect(file){waveform=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){peaks(file)}}
+      Canvas(Modifier.fillMaxWidth().height(52.dp)){
+       drawRect(Color(0xFF171126))
+       waveform.forEachIndexed { i,v -> val x=(i+.5f)*size.width/waveform.size;val h=v*size.height*.48f
+        drawLine(Color(0xFFBD8AFF),Offset(x,size.height/2-h),Offset(x,size.height/2+h),strokeWidth=2f)
+       }
+      }
+      Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+       FilterChip(selected=muted[file]==true,onClick={muted[file]=muted[file]!=true;mix()},label={Text("MUTE")})
+       FilterChip(selected=solo==file,onClick={solo=if(solo==file)null else file;mix()},label={Text("SOLO")})
+      }
+      Text("Volume")
+      Slider(value=gains[file]?:0.7f,onValueChange={gains[file]=it;mix()})
+      Text("Pan")
+      Slider(value=pans[file]?:0f,onValueChange={pans[file]=it;mix()},valueRange=-1f..1f)
       Text("${(file.length()-44).coerceAtLeast(0)/96000} s • PCM 48 kHz mono")
      }
     }
@@ -119,6 +175,7 @@ class MainActivity : ComponentActivity() {
   }
  }
  @Composable private fun Inspector(){
+  Row { Checkbox(checked=overdub,onCheckedChange={overdub=it},enabled=!recording);Text("Overdub") }
   Text("INPUT / MASTER",color=Color(0xFFBD8AFF))
   Canvas(Modifier.fillMaxWidth().height(22.dp)){
    drawRect(Color(0xFF302744))
