@@ -35,6 +35,40 @@ import kotlin.concurrent.thread
 class MainActivity : ComponentActivity() {
  private var updateUrl by mutableStateOf<String?>(null)
  private var updateStatus by mutableStateOf("Check updates")
+ private var downloading=false
+ private fun installUpdate(url:String){
+  if(downloading)return
+  if(!packageManager.canRequestPackageInstalls()){
+   startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,android.net.Uri.parse("package:"+packageName)))
+   updateStatus="Allow installs, then tap update";return
+  }
+  downloading=true;updateStatus="Downloading…"
+  thread{
+   try{
+    val dir=File(cacheDir,"updates").apply{mkdirs()}
+    val apk=File(dir,"SoundGoblin.apk")
+    val conn=java.net.URL(url).openConnection() as java.net.HttpURLConnection
+    conn.connectTimeout=15000;conn.readTimeout=30000
+    try{check(conn.responseCode==200);conn.inputStream.use{input->apk.outputStream().use{input.copyTo(it)}}}finally{conn.disconnect()}
+    val flags=PackageManager.GET_SIGNING_CERTIFICATES
+    @Suppress("DEPRECATION")
+    val archive=packageManager.getPackageArchiveInfo(apk.absolutePath,if(android.os.Build.VERSION.SDK_INT>=28)flags else PackageManager.GET_SIGNATURES)?:error("Invalid APK")
+    check(archive.packageName==packageName){"Wrong package"}
+    @Suppress("DEPRECATION")
+    val installed=packageManager.getPackageInfo(packageName,if(android.os.Build.VERSION.SDK_INT>=28)flags else PackageManager.GET_SIGNATURES)
+    @Suppress("DEPRECATION")
+    val same=if(android.os.Build.VERSION.SDK_INT>=28)archive.signingInfo?.apkContentsSigners?.toSet()==installed.signingInfo?.apkContentsSigners?.toSet() else archive.signatures?.toSet()==installed.signatures?.toSet()
+    check(same){"Signing mismatch; keep existing app"}
+    @Suppress("DEPRECATION")
+    check(archive.versionCode>installed.versionCode){"Not a newer build"}
+    runOnUiThread{
+     downloading=false;updateStatus="Install update"
+     val uri=androidx.core.content.FileProvider.getUriForFile(this,packageName+".updates",apk)
+     try{startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))}catch(e:Exception){updateStatus="Installer unavailable"}
+    }
+   }catch(e:Exception){runOnUiThread{downloading=false;updateStatus=e.message?:"Update failed"}}
+  }
+ }
  private fun checkUpdates(){
   updateStatus="Checking…"
   thread {
@@ -49,7 +83,7 @@ class MainActivity : ComponentActivity() {
      fun version(v:String)=v.removePrefix("v").substringBefore("-").split(".").map{it.toIntOrNull()?:0}
      val a=version(tag);val b=version(installed)
      val newer=(0 until maxOf(a.size,b.size)).map{(a.getOrNull(it)?:0).compareTo(b.getOrNull(it)?:0)}.firstOrNull{it!=0}==1
-     runOnUiThread {updateUrl=if(newer)json.getString("html_url") else null;updateStatus=if(newer)"Update "+tag else "Up to date"}
+     runOnUiThread {updateUrl=if(newer) (0 until json.getJSONArray("assets").length()).map{json.getJSONArray("assets").getJSONObject(it)}.firstOrNull{it.getString("name")=="SoundGoblin.apk"}?.getString("browser_download_url") else null;updateStatus=if(newer)"Update "+tag else "Up to date"}
     } finally {connection.disconnect()}
    } catch(e:Exception){runOnUiThread{updateStatus="Retry updates"}}
   }
@@ -200,7 +234,7 @@ class MainActivity : ComponentActivity() {
        }
        Column {Text("SoundGoblin",style=MaterialTheme.typography.titleMedium,color=Color(0xFFF7D9FF));Text("SESSION 001  /  LOCAL",style=MaterialTheme.typography.labelSmall,color=Color(0xFF58E4DF))}
       }
-      Column {Text(status,color=Color(0xFF58E4DF),style=MaterialTheme.typography.labelMedium);TextButton(onClick={val url=updateUrl;if(url!=null)startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(url))) else checkUpdates()},contentPadding=PaddingValues(0.dp)){Text(updateStatus,style=MaterialTheme.typography.labelSmall)}}
+      Column {Text(status,color=Color(0xFF58E4DF),style=MaterialTheme.typography.labelMedium);TextButton(onClick={val url=updateUrl;if(url!=null)installUpdate(url) else checkUpdates()},contentPadding=PaddingValues(0.dp)){Text(updateStatus,style=MaterialTheme.typography.labelSmall)}}
      }
      var elapsed by remember { mutableStateOf(0L) }
      LaunchedEffect(recording,playing,paused){
