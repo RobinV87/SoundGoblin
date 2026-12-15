@@ -60,6 +60,10 @@ class MainActivity : ComponentActivity() {
  private var status by mutableStateOf("Ready")
  private var selected by mutableStateOf<File?>(null)
  private val players = mutableMapOf<File,MediaPlayer>()
+ private var master by mutableFloatStateOf(1f)
+ private val meterCache = mutableStateMapOf<File,List<Float>>()
+ private val prefs by lazy { getSharedPreferences("mix",MODE_PRIVATE) }
+ private fun saveMix(){val e=prefs.edit().putFloat("master",master);takes.forEach{f->e.putFloat(f.name+"gain",gains[f]?:.7f).putFloat(f.name+"pan",pans[f]?:0f).putBoolean(f.name+"mute",muted[f]==true)};e.apply()}
  private val gains = mutableStateMapOf<File,Float>()
  private val pans = mutableStateMapOf<File,Float>()
  private val muted = mutableStateMapOf<File,Boolean>()
@@ -72,7 +76,7 @@ class MainActivity : ComponentActivity() {
  private fun mix(){players.forEach { (file,p) ->
   val g=if(muted[file]==true || (solo!=null && solo!=file)) 0f else gains[file]?:0.7f
   val pan=pans[file]?:0f
-  p.setVolume(g*(1f-pan.coerceAtLeast(0f)),g*(1f+pan.coerceAtMost(0f)))
+  p.setVolume(master*g*(1f-pan.coerceAtLeast(0f)),master*g*(1f+pan.coerceAtMost(0f)))
  }}
  private fun startMix(){
   stopPlayback()
@@ -112,6 +116,7 @@ class MainActivity : ComponentActivity() {
   super.onCreate(savedInstanceState)
   checkUpdates()
   takes.addAll(filesDir.listFiles()?.filter { it.extension=="wav" }?.sortedByDescending { it.lastModified() } ?: emptyList())
+  master=prefs.getFloat("master",1f);takes.forEach{f->gains[f]=prefs.getFloat(f.name+"gain",.7f);pans[f]=prefs.getFloat(f.name+"pan",0f);muted[f]=prefs.getBoolean(f.name+"mute",false)}
   setContent { MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xFFBD8AFF),secondary=Color(0xFF58E4DF),background=Color(0xFF090815),surface=Color(0xFF171329))) { Studio() } }
  }
  private fun startRecording(){
@@ -155,7 +160,7 @@ class MainActivity : ComponentActivity() {
   }
  }
  private fun play(){if(!recording){startMix();if(playing)status="Playing"}}
- override fun onStop(){capture=false;stopPlayback();super.onStop()}
+ override fun onStop(){saveMix();capture=false;stopPlayback();super.onStop()}
  @Composable private fun Studio(){
   var tab by remember { mutableStateOf("Tracks") }
   Surface(Modifier.fillMaxSize(),color=Color(0xFF090615)) {
@@ -206,7 +211,7 @@ class MainActivity : ComponentActivity() {
        }
        Column(Modifier.weight(1f)){
         Box(Modifier.weight(1f)){if(tab=="Input")Inspector() else if(tab=="Mixer")Mixer() else Timeline()}
-        Row(Modifier.height(200.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        if(tab!="Mixer") Row(Modifier.height(240.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
          Box(Modifier.weight(3f)){Mixer()}
          Box(Modifier.weight(1f)){Inspector()}
         }
@@ -275,36 +280,68 @@ class MainActivity : ComponentActivity() {
   }
  }
  @Composable private fun Mixer(){
-  Column {
-   Text("MIXING DESK",color=Color(0xFFBD8AFF),style=MaterialTheme.typography.labelMedium)
-   androidx.compose.foundation.lazy.LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-    items(takes){file ->
-     Surface(color=Color(0xFF171329),shape=MaterialTheme.shapes.small){
-      Column(Modifier.width(104.dp).padding(5.dp),horizontalAlignment=Alignment.CenterHorizontally){
-       Text("Track "+(takes.indexOf(file)+1),color=Color(0xFFBD8AFF))
-       Text("%.1f dB".format(20*kotlin.math.log10((gains[file]?:.7f).coerceAtLeast(.0001f).toDouble())),color=Color(0xFFB8B4D1),style=MaterialTheme.typography.labelSmall)
-       val tint=listOf(Color(0xFFBD8AFF),Color(0xFF669BFF),Color(0xFF4BE29A),Color(0xFFFF68B1))[takes.indexOf(file)%4]
-       val currentGain=gains[file]?:.7f
-       Canvas(Modifier.fillMaxWidth().height(72.dp).pointerInput(file){detectDragGestures{change,_->change.consume();gains[file]=(1f-change.position.y/size.height).coerceIn(0f,1f);mix()}}){
-        val x=size.width*.5f
-        drawLine(Color(0xFF38254F),Offset(x,8f),Offset(x,size.height-8f),strokeWidth=12f)
-        drawLine(tint.copy(alpha=.25f),Offset(x,size.height*(1-currentGain)),Offset(x,size.height),strokeWidth=14f)
-        drawLine(tint,Offset(x,size.height*(1-currentGain)),Offset(x,size.height),strokeWidth=4f)
-        repeat(9){val y=size.height*it/8;drawLine(tint.copy(alpha=.35f),Offset(x+16,y),Offset(x+25,y))}
-        val y=(size.height*(1-currentGain)).coerceIn(8f,size.height-8f)
-        drawRoundRect(tint.copy(alpha=.25f),Offset(x-26,y-10),Size(52f,20f),androidx.compose.ui.geometry.CornerRadius(5f))
-        drawRoundRect(tint,Offset(x-20,y-5),Size(40f,10f),androidx.compose.ui.geometry.CornerRadius(3f))
-       }
-       val pan=pans[file]?:0f
-       Canvas(Modifier.size(38.dp).pointerInput(file){detectDragGestures{change,drag->change.consume();pans[file]=((pans[file]?:0f)+drag.x/size.width*2f).coerceIn(-1f,1f);mix()}}){
-        drawCircle(Color(0xFF37334E));drawCircle(Color(0xFF151424),radius=size.minDimension*.39f)
-        val a=(pan*135-90)*Math.PI/180
-        drawLine(tint,center,Offset(center.x+kotlin.math.cos(a).toFloat()*size.width*.33f,center.y+kotlin.math.sin(a).toFloat()*size.height*.33f),strokeWidth=3f)
-       }
-       Text(if(pan==0f)"PAN C" else "PAN "+(if(pan<0)"L" else "R")+kotlin.math.abs((pan*100).toInt()),color=Color(0xFFB8B4D1),style=MaterialTheme.typography.labelSmall)
-       Row { TextButton(modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp),onClick={muted[file]=muted[file]!=true;mix()}){Text(if(muted[file]==true)"M ✓" else "M")};TextButton(modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp),onClick={solo=if(solo==file)null else file;mix()}){Text(if(solo==file)"S ✓" else "S")} }
-      }
+  val palette=listOf(Color(0xFFBD8AFF),Color(0xFF669BFF),Color(0xFF4BE29A),Color(0xFFFF68B1))
+  LaunchedEffect(takes.toList()){takes.toList().forEach{f->if(!meterCache.containsKey(f))meterCache[f]=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){peaks(f)}}}
+  fun signal(f:File):Float {
+   if(!playing || muted[f]==true || (solo!=null&&solo!=f))return 0f
+   val p=meterCache[f]?:return 0f
+   val ms=(f.length()-44).coerceAtLeast(0)/96f
+   if(ms<=0||cursorMs>=ms||p.isEmpty())return 0f
+   return p[(cursorMs/ms*p.size).toInt().coerceIn(0,p.lastIndex)]*(gains[f]?:.7f)*master
+  }
+  Column(Modifier.fillMaxSize().background(Color(0xFF10101C),RoundedCornerShape(8.dp)).padding(4.dp)){
+   Row(Modifier.fillMaxWidth().padding(3.dp),horizontalArrangement=Arrangement.SpaceBetween){
+    Text("MIX CONSOLE",color=Color(0xFFBD8AFF),style=MaterialTheme.typography.labelMedium)
+    Text("PCM PEAK EST.  /  "+takes.size+" CH",color=Color(0xFF9B98B2),style=MaterialTheme.typography.labelSmall)
+   }
+   Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+    androidx.compose.foundation.lazy.LazyRow(Modifier.weight(1f).fillMaxHeight(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+     items(takes,key={it.name}){f->
+      val i=takes.indexOf(f);val tint=palette[i%4]
+      ChannelStrip("CH %02d".format(i+1),tint,gains[f]?:.7f,pans[f]?:0f,signal(f),muted[f]==true,solo==f,
+       {gains[f]=it;mix();saveMix()},{pans[f]=it;mix();saveMix()},
+       {muted[f]=muted[f]!=true;mix();saveMix()},{solo=if(solo==f)null else f;mix()})
      }
+    }
+    ChannelStrip("MASTER",Color(0xFF58E4DF),master,null,takes.sumOf{signal(it).toDouble()}.toFloat(),false,false,{master=it;mix();saveMix()},null,null,null)
+   }
+  }
+ }
+ @Composable private fun ChannelStrip(name:String,tint:Color,gain:Float,pan:Float?,peak:Float,isMuted:Boolean,isSolo:Boolean,onGain:(Float)->Unit,onPan:((Float)->Unit)?,onMute:(()->Unit)?,onSolo:(()->Unit)?){
+  val shape=RoundedCornerShape(6.dp)
+  val gainAction by rememberUpdatedState(onGain)
+  val panAction by rememberUpdatedState(onPan)
+  val panValue by rememberUpdatedState(pan?:0f)
+  Column(Modifier.width(94.dp).fillMaxHeight().clip(shape).background(Brush.verticalGradient(listOf(Color(0xFF29263D),Color(0xFF151522)))).border(1.dp,Color(0xFF39354E),shape).padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(3.dp)){
+   Box(Modifier.fillMaxWidth().background(tint.copy(alpha=.22f),shape).padding(3.dp),contentAlignment=Alignment.Center){Text(name,color=tint,style=MaterialTheme.typography.labelSmall)}
+   if(pan!=null){
+    Canvas(Modifier.size(32.dp).pointerInput(name){detectDragGestures{change,drag->change.consume();panAction?.invoke((panValue+drag.x/size.width*2f).coerceIn(-1f,1f))}}){
+     drawArc(Color(0xFF49445E),135f,270f,false,style=androidx.compose.ui.graphics.drawscope.Stroke(3f))
+     drawArc(tint,135f,135f*(pan+1),false,style=androidx.compose.ui.graphics.drawscope.Stroke(3f))
+     drawCircle(Color(0xFF10101C),radius=size.minDimension*.36f)
+     val a=(pan*135-90)*Math.PI/180
+     drawLine(tint,center,Offset(center.x+kotlin.math.cos(a).toFloat()*size.width*.29f,center.y+kotlin.math.sin(a).toFloat()*size.height*.29f),strokeWidth=3f)
+    }
+   }else Text("OUTPUT",color=tint,style=MaterialTheme.typography.labelSmall)
+   Canvas(Modifier.weight(1f).fillMaxWidth().pointerInput(name){detectDragGestures{change,_->change.consume();val t=(1f-change.position.y/size.height).coerceIn(0f,1f);gainAction(if(t==0f)0f else Math.pow(10.0,(-60+60*t)/20.0).toFloat())}}){
+    val x=size.width*.66f
+    val normalized=if(gain<=0f)0f else ((20*kotlin.math.log10(gain)+60)/60).coerceIn(0f,1f)
+    drawLine(Color(0xFF090910),Offset(x,5f),Offset(x,size.height-5f),strokeWidth=9f)
+    repeat(24){i->
+     val y=size.height*(1-(i+1)/24f)
+     val lit=peak>0f && (20*kotlin.math.log10(peak)+60)/60f>=i/24f
+     val c=if(i>=22)Color(0xFFFF496B) else if(i>=18)Color(0xFFFFD35C) else Color(0xFF4BE29A)
+     drawRect(if(lit)c else c.copy(alpha=.09f),Offset(4f,y),Size(size.width*.19f,(size.height/24f-1f).coerceAtLeast(.5f)))
+    }
+    repeat(7){i->val y=size.height*i/6;drawLine(Color(0xFF625C76),Offset(x+12,y),Offset(x+20,y))}
+    val y=(size.height*(1-normalized)).coerceIn(0f,size.height)
+    drawRoundRect(Brush.verticalGradient(listOf(Color(0xFFD4D0E0),Color(0xFF666178)),startY=y-8,endY=y+8),Offset(x-15,y-8),Size(30f,16f),androidx.compose.ui.geometry.CornerRadius(3f))
+    drawLine(tint,Offset(x-12,y),Offset(x+12,y),strokeWidth=2f)
+   }
+   Text(if(gain==0f)"−∞ dB" else "%.1f dB".format(20*kotlin.math.log10(gain)),color=Color(0xFFE1DDED),style=MaterialTheme.typography.labelSmall)
+   if(onMute!=null&&onSolo!=null)Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+    listOf(Triple("M",isMuted,onMute),Triple("S",isSolo,onSolo)).forEach{(label,active,action)->
+     Box(Modifier.weight(1f).height(30.dp).background(if(active)tint.copy(alpha=.35f) else Color(0xFF10101C),shape).border(1.dp,if(active)tint else Color(0xFF39354E),shape).clickable(onClick=action),contentAlignment=Alignment.Center){Text(label,color=if(active)tint else Color(0xFFB8B4D1))}
     }
    }
   }
