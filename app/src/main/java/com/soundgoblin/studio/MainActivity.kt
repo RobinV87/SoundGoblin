@@ -7,6 +7,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -108,6 +110,28 @@ class MainActivity : ComponentActivity() {
     if(preview){try{val p=MediaPlayer();players[out]=p;p.setDataSource(out.absolutePath);p.prepare();p.setOnCompletionListener{stopPlayback();status="Master ready"};p.start();playing=true;status="Master preview"}catch(e:Exception){stopPlayback();status="Preview failed"}}
     else mixExport.launch("SoundGoblin-master.wav")
    }}catch(e:Exception){runOnUiThread{rendering=false;status="Render failed"}}
+  }
+ }
+ private val drumSteps=mutableStateListOf<Boolean>().apply{repeat(128){i->add(when(i/16){0->i%16 in listOf(0,8);1->i%16 in listOf(4,12);2->i%2==0;else->false})}}
+ private val drumVolumes=mutableStateListOf<Float>().apply{repeat(8){add(.8f)}}
+ private var drumBpm by mutableStateOf(120)
+ private var drumBars by mutableStateOf(4)
+ private var drumBusy by mutableStateOf(false)
+ private fun renderDrums(add:Boolean){
+  if(recording||rendering||drumBusy)return
+  val pattern=List(8){v->List(16){s->drumSteps[v*16+s]}}
+  val volumes=drumVolumes.toList();val bpm=drumBpm;val bars=drumBars
+  stopPlayback();drumBusy=true
+  thread{
+   try{
+    val out=if(add)File(filesDir,"Drums-"+System.currentTimeMillis()+".wav") else File(cacheDir,"drum-preview.wav")
+    DrumEngine.render(pattern,volumes,bpm,if(add)bars else 1,out)
+    runOnUiThread{
+     drumBusy=false
+     if(add){takes.add(out);selected=out;status="Drum track added"}
+     else if(!recording){try{val p=MediaPlayer();players[out]=p;p.setDataSource(out.absolutePath);p.prepare();p.isLooping=true;p.start();playing=true;status="Drum preview"}catch(e:Exception){stopPlayback();status="Drum preview failed"}}
+    }
+   }catch(e:Exception){runOnUiThread{drumBusy=false;status="Drum render failed"}}
   }
  }
  private val takes = mutableStateListOf<File>()
@@ -259,15 +283,15 @@ class MainActivity : ComponentActivity() {
       Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(6.dp)){
        Column(Modifier.width(112.dp).fillMaxHeight().background(Color(0xFF1D1B30),RoundedCornerShape(8.dp)).padding(6.dp)){
         Text("SESSION 001",color=Color(0xFFB8B4D1),style=MaterialTheme.typography.labelSmall)
-        listOf("Tracks","Mixer","FX","Input").forEach { name ->
+        listOf("Tracks","Mixer","FX","Drums","Input").forEach { name ->
          TextButton(onClick={tab=name},modifier=Modifier.fillMaxWidth().background(if(tab==name)Color(0xFF48366D) else Color.Transparent,RoundedCornerShape(5.dp))){Text(name,color=Color.White)}
         }
         Text("FX / MIDI",color=Color(0xFF77738C),style=MaterialTheme.typography.labelSmall)
         Text("Coming later",color=Color(0xFF77738C),style=MaterialTheme.typography.labelSmall)
        }
        Column(Modifier.weight(1f)){
-        Box(Modifier.weight(1f)){if(tab=="FX")FxRack() else if(tab=="Input")Inspector() else if(tab=="Mixer")Mixer() else Timeline()}
-        if(tab!="Mixer"&&tab!="FX") Row(Modifier.height(240.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        Box(Modifier.weight(1f)){if(tab=="Drums")DrumRack() else if(tab=="FX")FxRack() else if(tab=="Input")Inspector() else if(tab=="Mixer")Mixer() else Timeline()}
+        if(tab!="Mixer"&&tab!="FX"&&tab!="Drums") Row(Modifier.height(240.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
          Box(Modifier.weight(3f)){Mixer()}
          Box(Modifier.weight(1f)){Inspector()}
         }
@@ -275,11 +299,11 @@ class MainActivity : ComponentActivity() {
       }
      }else{
       Box(Modifier.weight(1f)){
-       when(tab){"FX"->FxRack();"Mixer"->Mixer();"Input"->Inspector();else->Timeline()}
+       when(tab){"Drums"->DrumRack();"FX"->FxRack();"Mixer"->Mixer();"Input"->Inspector();else->Timeline()}
       }
       Row(Modifier.fillMaxWidth().height(52.dp).background(Color(0xFF1D1B30),RoundedCornerShape(8.dp)),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
-       listOf("Tracks","Mixer","FX","Input").forEachIndexed { i,name ->
-        Column(Modifier.weight(1f).fillMaxHeight().clickable{tab=name},horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){val c=if(tab==name)Color(0xFFBD8AFF) else Color(0xFF9B98B2);Text(listOf("▤","≡","FX","◉")[i],color=c);Text(name,color=c,style=MaterialTheme.typography.labelSmall)}
+       listOf("Tracks","Mixer","FX","Drums","Input").forEachIndexed { i,name ->
+        Column(Modifier.weight(1f).fillMaxHeight().clickable{tab=name},horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){val c=if(tab==name)Color(0xFFBD8AFF) else Color(0xFF9B98B2);Text(listOf("▤","≡","FX","DR","◉")[i],color=c);Text(name,color=c,style=MaterialTheme.typography.labelSmall)}
        }
       }
      }
@@ -399,6 +423,37 @@ class MainActivity : ComponentActivity() {
     listOf(Triple("M",isMuted,onMute),Triple("S",isSolo,onSolo)).forEach{(label,active,action)->
      Box(Modifier.weight(1f).height(30.dp).background(if(active)tint.copy(alpha=.35f) else Color(0xFF10101C),shape).border(1.dp,if(active)tint else Color(0xFF39354E),shape).clickable(onClick=action),contentAlignment=Alignment.Center){Text(label,color=if(active)tint else Color(0xFFB8B4D1))}
     }
+   }
+  }
+ }
+ @Composable private fun DrumRack(){
+  val colors=listOf(Color(0xFFBD8AFF),Color(0xFF669BFF),Color(0xFF4BE29A),Color(0xFFFF68B1))
+  Column(Modifier.fillMaxSize().background(Color(0xFF171329)).padding(8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+   Text("GOBLIN DRUMS / STEP SEQUENCER",color=Color(0xFFBD8AFF))
+   Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+    TextButton(onClick={drumBpm=(drumBpm-5).coerceAtLeast(40)}){Text("−")}
+    Text("$drumBpm BPM",color=Color(0xFF58E4DF))
+    TextButton(onClick={drumBpm=(drumBpm+5).coerceAtMost(240)}){Text("+")}
+    TextButton(onClick={drumSteps.indices.forEach{drumSteps[it]=false}}){Text("Clear")}
+   }
+   val scroll=androidx.compose.foundation.rememberScrollState()
+   Column(Modifier.weight(1f).then(Modifier.horizontalScroll(scroll)).verticalScroll(androidx.compose.foundation.rememberScrollState()),verticalArrangement=Arrangement.spacedBy(4.dp)){
+    Row{Spacer(Modifier.width(100.dp));repeat(16){i->Box(Modifier.width(36.dp),contentAlignment=Alignment.Center){Text(if(i%4==0)(i/4+1).toString() else "·",color=Color.Gray)}}}
+    DrumEngine.names.forEachIndexed{v,name->
+     Row(verticalAlignment=Alignment.CenterVertically){
+      Column(Modifier.width(100.dp)){Text(name,color=colors[v%4],style=MaterialTheme.typography.labelMedium);Slider(drumVolumes[v],{drumVolumes[v]=it},modifier=Modifier.height(24.dp))}
+      repeat(16){i->
+       val on=drumSteps[v*16+i];val tint=colors[v%4]
+       val active=playing&&status=="Drum preview"&&((cursorMs*drumBpm/15000)%16).toInt()==i
+       Box(Modifier.width(36.dp).height(36.dp).padding(2.dp).clip(RoundedCornerShape(4.dp)).background(if(on)tint else if(i%4==0)Color(0xFF39354E) else Color(0xFF252339)).border(1.dp,if(active)Color.White else tint.copy(alpha=.25f),RoundedCornerShape(4.dp)).clickable{drumSteps[v*16+i]=!on})
+      }
+     }
+    }
+   }
+   Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+    TextButton(onClick={drumBars=if(drumBars>=16)1 else drumBars*2}){Text("$drumBars bars")}
+    Button(onClick={if(playing&&status=="Drum preview"){stopPlayback();status="Ready"}else renderDrums(false)},enabled=!drumBusy&&!recording){Text(if(playing&&status=="Drum preview")"Stop" else "Preview")}
+    OutlinedButton(onClick={renderDrums(true)},enabled=!drumBusy&&!recording){Text("Add track")}
    }
   }
  }
